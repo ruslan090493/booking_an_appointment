@@ -141,7 +141,7 @@ def book_slot(slot_id: int, data: BookingInput):
 #Очистить поле student (присвоить пустую строку '').
 #Сохранить файл и вернуть результат.
 
-@app.delete('/slots/{slot_id}/book', status_code=204, response_model=None)
+@app.delete('/slots/{slot_id}/book', status_code=204)
 def cansel_booking(slot_id: int):
     with lock:
         slots = read_slots()
