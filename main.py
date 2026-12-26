@@ -1,11 +1,10 @@
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field, AwareDatetime, ConfigDict, StringConstraints
 import os
-from pathlib import Path
-import csv
 from datetime import datetime, UTC
 from typing import Annotated 
-from threading import Lock 
+from app.storage.db import connect
+import psycopg 
 
 #сущность которая будет записываться
 #сама запись
@@ -73,68 +72,62 @@ def find_slot(slots: list[dict], slot_id: int) -> dict:
 
 @app.get('/slots', response_model=list[Slot])
 def free_slots():
-    with lock:  
-        slots = read_slots()
-    new_date = datetime.now(UTC)
-    
-    free: list[Slot] = []
-
-    for slot in slots:
-        if slot.get('student', '') != '':
-            continue
-
-        start_date = datetime.fromisoformat(slot['starts_at'])
-        if start_date <= new_date:
-            continue
-
-        free.append(Slot(id=int(slot['id']), starts_at=start_date))
-
-    free.sort(key=lambda slot: slot.starts_at)
-    return free
+    with connect() as db:  
+        rows = db.execute(
+            """
+            SELECT s.id, s.starts_at
+            FROM slots s
+            WHERE s.starts_at > now()
+              AND NOT EXISTS (
+                  SELECT 1 FROM bookings b
+                  WHERE b.slot_id = s.id AND b.cancelled_at IS NULL
+              )
+            ORDER BY s.starts_at
+            """
+        ).fetchall()
+    return [Slot(id=r["id"], starts_at=r["starts_at"]) for r in rows]
     
 
 @app.post('/slots', response_model=Slot, status_code=201)
 def create_slot(data: SlotInput) -> Slot:
-    with lock:
-        start_utc = data.starts_at.astimezone(UTC)
-        new_date = datetime.now(UTC)
+    start_utc = data.starts_at.astimezone(UTC)
 
-        if start_utc <= new_date:
-            raise HTTPException(status_code=422, detail='Время должно быть в будущем')
-
-        if start_utc.minute not in (0, 30):
-            raise HTTPException(status_code=422, detail='Начало в 00 или 30 мин')
-
-        start_iso = start_utc.isoformat()
-        slots = read_slots()
-
-        for slot in slots:
-            if slot['starts_at'] == start_iso:
-                raise HTTPException(status_code=409, detail='Окно занято')
-
-        new_id = max((int(slot['id']) for slot in slots ), default=0) + 1
-
-        slots.append(
-            {
-                'id': str(new_id),
-                'starts_at': start_iso,
-                'student': '',
-            }
-        )
-
-        write_slots(slots)
-        return Slot(id=new_id, starts_at=start_utc)
+    if start_utc <= datetime.now(UTC):
+        raise HTTPException(status_code=422, detail='Время должно быть в будущем')
+    if start_utc.minute not in (0, 30):
+        raise HTTPException(status_code=422, detail='Начало в 00 или 30 мин')
+    
+    with connect() as db:
+        try:
+            row = db.execute(
+                "INSERT INTO slots(starts_at) VALUES (%s) RETURNING id, starts_at",
+                (start_utc,)
+            ).fetchone()
+        except psycopg.errors.UniqueViolation:
+            raise HTTPException(status_code=409, detail='Окно уже существует')
+    return Slot(id=row["id"], starts_at=row["starts_at"])
 
 
 @app.post('/slots/{slot_id}/book', status_code=201, response_model=Booking)
 def book_slot(slot_id: int, data: BookingInput):
-    with lock:    #Взял ключ
-        slots = read_slots()    #Делаю дела
-        slot = find_slot(slots, slot_id)
-        if slot.get('student', '') != '':
+    with connect() as db:
+        slot = db.execute(
+            "SELECT id, starts_at FROM slots WHERE id = %s",
+            (slot_id,)
+        ).fetchone()
+        if slot is None:
+            raise HTTPException(status_code=404, detail='Окно не найдено')
+        if slot["starts_at"] <= datetime.now(UTC):
+            raise HTTPException(status_code=409, detail='Время должно быть в будущем')
+
+        try:
+            db.execute(
+                "INSERT INTO bookings(slot_id, student_name) VALUES (%s, %s)",
+                (slot_id, data.student)
+            )
+        except psycopg.errors.UniqueViolation:
             raise HTTPException(status_code=409, detail='Окно занято')
-        slot['student'] = data.student
-        write_slots(slots)
+
     return Booking(student=data.student, slot_id=slot_id)   #Вышел из with ключ вернулся
 
 #Проверить, есть ли вообще запись. Если в поле student пусто (''), значит, отменять нечего. Нужно вернуть ошибку 404 (или 400).
@@ -143,14 +136,25 @@ def book_slot(slot_id: int, data: BookingInput):
 
 @app.delete('/slots/{slot_id}/book', status_code=204)
 def cansel_booking(slot_id: int):
-    with lock:
-        slots = read_slots()
-        slot = find_slot(slots, slot_id)
-        if slot.get('student', '') == '':
+    with connect() as db:
+        slot = db.execute(
+            "SELECT id FROM slots WHERE id = %s",
+            (slot_id,)
+        ).fetchone()
+        if slot is None:
+            raise HTTPException(status_code=404, detail='Окно не найдено')
+
+        row = db.execute(
+            """
+            UPDATE bookings
+            SET cancelled_at = now()
+            WHERE slot_id = %s AND cancelled_at IS NULL
+            RETURNING id
+            """,
+            (slot_id,)
+        ).fetchone()
+        if row is None:
             raise HTTPException(status_code=400, detail='Слот пустой')
-        slot['student'] = ''
-        write_slots(slots)
-        return None
 #УДАЛЯЕТСЯ ПОСЛЕДНяя ЗАПИСЬ ПРЕДЫДУЩУЮ НЕ ОТМЕНИТЬ
 
 
