@@ -6,9 +6,6 @@ from typing import Annotated
 from app.storage.db import connect
 import psycopg 
 
-#сущность которая будет записываться
-#сама запись
-#где хранить данные? - csv файл
 
 app = FastAPI(title='Запись на консультацию')
 
