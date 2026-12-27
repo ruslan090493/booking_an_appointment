@@ -12,11 +12,6 @@ import psycopg
 
 app = FastAPI(title='Запись на консультацию')
 
-csv_path = Path(os.environ.get('CONSULTATIONS_CSV', 'slots.csv'))
-
-lock = Lock()
-
-
 FIELDNAMES = ['id', 'starts_at', 'student']
 
 
@@ -63,13 +58,6 @@ def find_slot(slots: list[dict], slot_id: int) -> dict:
         return slot
     raise HTTPException(status_code=404, detail='Окно не найдено')
 
-
-#@app.get('/admin/slots', response_model=list[AdminSlots])
-#def admin_slots():
-#    ...
-#ДОДЕЛАТЬ
-
-
 @app.get('/slots', response_model=list[Slot])
 def free_slots():
     with connect() as db:  
@@ -105,6 +93,7 @@ def create_slot(data: SlotInput) -> Slot:
             ).fetchone()
         except psycopg.errors.UniqueViolation:
             raise HTTPException(status_code=409, detail='Окно уже существует')
+            
     return Slot(id=row["id"], starts_at=row["starts_at"])
 
 
@@ -130,9 +119,6 @@ def book_slot(slot_id: int, data: BookingInput):
 
     return Booking(student=data.student, slot_id=slot_id)   #Вышел из with ключ вернулся
 
-#Проверить, есть ли вообще запись. Если в поле student пусто (''), значит, отменять нечего. Нужно вернуть ошибку 404 (или 400).
-#Очистить поле student (присвоить пустую строку '').
-#Сохранить файл и вернуть результат.
 
 @app.delete('/slots/{slot_id}/book', status_code=204)
 def cansel_booking(slot_id: int):
@@ -155,7 +141,6 @@ def cansel_booking(slot_id: int):
         ).fetchone()
         if row is None:
             raise HTTPException(status_code=400, detail='Слот пустой')
-#УДАЛЯЕТСЯ ПОСЛЕДНяя ЗАПИСЬ ПРЕДЫДУЩУЮ НЕ ОТМЕНИТЬ
 
 
 if __name__ == '__main__':
